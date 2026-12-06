@@ -1,0 +1,85 @@
+
+name: Static analysis
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  static-analysis:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run checks
+        shell: bash
+        run: |
+          set -o pipefail
+
+          report="static-analysis-report.md"
+          failed=0
+
+          printf 'Static analysis report\n' > "$report"
+
+          run_check() {
+            local name="$1"
+            shift
+            local status
+
+            echo "::group::$name"
+
+            printf '\n## %s\n\n' "$name" >> "$report"
+            printf '```text\n$ %s\n' "$*" >> "$report"
+
+            if "$@" 2>&1 | tee -a "$report"; then
+              status=0
+            else
+              status=$?
+              failed=1
+            fi
+
+            printf '\n```\n\nExit code: %s\n' "$status" >> "$report"
+
+            echo "::endgroup::"
+          }
+
+          run_check "Black" black --check --diff src tests vulture_whitelist.py
+          run_check "Flake8" flake8 src --extend-ignore=CCR001
+          run_check "Cognitive complexity" flake8 src --max-cognitive-complexity=7 --select=CCR001
+          run_check "Pyrefly" pyrefly check --config pyrefly.toml
+          run_check "Vulture" vulture src vulture_whitelist.py
+          run_check "Bandit" bandit -r src -b bandit_baseline.json
+          run_check "Pytest" python -m pytest -q
+
+          exit "$failed"
+
+      - name: Publish report
+        if: ${{ always() && hashFiles('static-analysis-report.md') != '' }}
+        run: cat static-analysis-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        if: ${{ always() && hashFiles('static-analysis-report.md') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: static-analysis-report
+          path: static-analysis-report.md
+          if-no-files-found: error
